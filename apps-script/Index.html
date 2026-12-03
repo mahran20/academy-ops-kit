@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html>
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1f2328; --muted:#636c76; --line:#e3e6ea; --accent:#2f5bea;
+          --ok:#1a7f37; --okbg:#e6f4ea; --warn:#9a6700; --warnbg:#fff4d6; --bad:#c62828; --badbg:#fde7e7; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif; background:var(--bg); color:var(--ink); }
+  header { display:flex; align-items:center; gap:16px; padding:12px 20px; background:var(--card); border-bottom:1px solid var(--line); position:sticky; top:0; z-index:5; flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0; }
+  nav { display:flex; gap:4px; flex-wrap:wrap; }
+  nav button { border:0; background:none; padding:8px 12px; border-radius:8px; cursor:pointer; color:var(--muted); font:inherit; }
+  nav button.on { background:#eef2ff; color:var(--accent); font-weight:600; }
+  main { padding:20px; max-width:1200px; margin:0 auto; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(320px,1fr)); gap:14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; }
+  .card h3 { margin:0 0 2px; font-size:15px; }
+  .muted { color:var(--muted); font-size:12.5px; }
+  .pills { display:flex; gap:6px; margin:10px 0; flex-wrap:wrap; }
+  .pill { padding:6px 10px; border-radius:8px; font-size:12.5px; }
+  .pill b { font-size:16px; margin-right:4px; }
+  .ok { background:var(--okbg); color:var(--ok); } .warn { background:var(--warnbg); color:var(--warn); }
+  .bad { background:var(--badbg); color:var(--bad); } .gray { background:#f0f1f3; color:var(--muted); }
+  .banner { margin-top:8px; padding:8px 10px; border-radius:8px; background:var(--warnbg); color:var(--warn); font-size:12.5px; }
+  button.btn { border:1px solid var(--line); background:var(--card); padding:7px 12px; border-radius:8px; cursor:pointer; font:inherit; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+  select, input, textarea { font:inherit; padding:7px 9px; border:1px solid var(--line); border-radius:8px; background:#fff; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
+  .scroll { overflow:auto; background:var(--card); border:1px solid var(--line); border-radius:12px; }
+  table { border-collapse:collapse; width:100%; }
+  th, td { padding:7px 8px; border-bottom:1px solid var(--line); text-align:left; white-space:nowrap; }
+  th { font-size:12px; color:var(--muted); font-weight:600; background:#fafbfc; position:sticky; top:0; }
+  td.mark { text-align:center; cursor:pointer; width:38px; font-weight:600; user-select:none; }
+  td.mark.P { background:var(--okbg); color:var(--ok); } td.mark.L { background:#e8f0fe; color:var(--accent); }
+  td.mark.A { background:var(--badbg); color:var(--bad); } td.mark.E { background:#f0f1f3; color:var(--muted); }
+  td.mark.dirty { outline:2px solid var(--accent); outline-offset:-2px; }
+  .tag { display:inline-block; padding:2px 8px; border-radius:20px; font-size:12px; }
+  .legend { font-size:12px; color:var(--muted); }
+  #toast { position:fixed; bottom:18px; left:50%; transform:translateX(-50%); background:#1f2328; color:#fff; padding:10px 16px; border-radius:10px; display:none; z-index:10; max-width:90vw; }
+  details summary { cursor:pointer; color:var(--accent); margin:6px 0; }
+  .empty { padding:30px; text-align:center; color:var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Academy Ops</h1>
+  <nav id="nav">
+    <button data-page="dashboard" class="on">Dashboard</button>
+    <button data-page="attendance">Attendance</button>
+    <button data-page="followups">Follow-ups</button>
+    <button data-page="certificates">Certificates</button>
+  </nav>
+  <span class="muted" id="who" style="margin-left:auto"></span>
+</header>
+<main id="main"><div class="empty">Loading…</div></main>
+<div id="toast"></div>
+
+<script>
+var state = { page: 'dashboard', dash: null, roundId: null, round: null, sessionIdx: null, dirty: {} };
+var CYCLE = ['', 'P', 'A', 'L', 'E'];
+var STATUS_CLASS = { 'On Track': 'ok', 'At Risk': 'warn', 'Follow Up': 'bad', 'Not started': 'gray' };
+
+function call(fn) {
+  var args = Array.prototype.slice.call(arguments, 1);
+  return new Promise(function (resolve, reject) {
+    google.script.run.withSuccessHandler(resolve).withFailureHandler(function (e) { toast(e.message || String(e)); reject(e); })[fn].apply(null, args);
+  });
+}
+function $(id) { return document.getElementById(id); }
+function esc(x) { return String(x == null ? '' : x).replace(/[&<>"']/g, function (c) { return { '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]; }); }
+function toast(msg) { var t = $('toast'); t.textContent = msg; t.style.display = 'block'; clearTimeout(toast.t); toast.t = setTimeout(function () { t.style.display = 'none'; }, 3500); }
+function tag(status) { return '<span class="tag ' + (STATUS_CLASS[status] || 'gray') + '">' + esc(status) + '</span>'; }
+function pct(x) { return x == null ? '—' : x + '%'; }
+
+$('nav').addEventListener('click', function (e) {
+  var b = e.target.closest('button'); if (!b) return;
+  if (Object.keys(state.dirty).length && !confirm('You have unsaved attendance. Leave anyway?')) return;
+  state.dirty = {};
+  document.querySelectorAll('#nav button').forEach(function (x) { x.classList.toggle('on', x === b); });
+  state.page = b.dataset.page; render();
+});
+
+function render() {
+  $('main').innerHTML = '<div class="empty">Loading…</div>';
+  ({ dashboard: renderDashboard, attendance: renderAttendance, followups: renderFollowUps, certificates: renderCertificates })[state.page]();
+}
+
+function ensureDash() {
+  return state.dash ? Promise.resolve(state.dash) : call('api_dashboard').then(function (d) {
+    state.dash = d; $('title').textContent = d.academy + ' · Ops'; $('who').textContent = d.user + ' · v' + d.version;
+    if (!state.roundId && d.rounds.length) state.roundId = d.rounds[0].round.id;
+    return d;
+  });
+}
+
+function roundPicker(onChange) {
+  return '<select id="roundSel">' + state.dash.rounds.map(function (r) {
+    return '<option value="' + esc(r.round.id) + '"' + (r.round.id === state.roundId ? ' selected' : '') + '>' + esc(r.round.programName + ' · ' + r.round.name) + '</option>';
+  }).join('') + '</select>';
+}
+function bindRoundPicker(fn) {
+  var s = $('roundSel'); if (s) s.onchange = function () { state.roundId = s.value; state.sessionIdx = null; fn(); };
+}
+
+/* ---------------- dashboard */
+function renderDashboard() {
+  state.dash = null;
+  ensureDash().then(function (d) {
+    if (!d.rounds.length) { $('main').innerHTML = '<div class="card empty">No rounds yet. In the sheet: <b>Academy Ops → Load demo data</b>, or add rows to Programs and Rounds.</div>'; return; }
+    $('main').innerHTML = '<div class="grid">' + d.rounds.map(function (r) {
+      var c = r.counts, f = r.feedback;
+      return '<div class="card"><h3>' + esc(r.round.name) + '</h3><div class="muted">' + esc(r.round.programName) + ' · ' +
+        esc(r.round.start) + ' → ' + esc(r.round.end) + ' · ' + r.sessionsHeld + '/' + r.sessionsTotal + ' sessions</div>' +
+        '<div class="pills"><span class="pill ok"><b>' + c['On Track'] + '</b>On Track</span><span class="pill warn"><b>' + c['At Risk'] + '</b>At Risk</span>' +
+        '<span class="pill bad"><b>' + c['Follow Up'] + '</b>Follow Up</span><span class="pill gray"><b>' + c.streakFlags + '</b>missed in a row</span></div>' +
+        '<div class="muted">' + c.total + ' students · avg attendance ' + pct(c.avgAttendance) +
+        (f.responses ? ' · NPS ' + f.nps + ' (' + f.responses + ' responses) · instructor ' + (f.instructor || '—') + '/5 · ops ' + (f.ops || '—') + '/5' : ' · no feedback yet') + '</div>' +
+        (r.reenrollDue ? '<div class="banner">Graduates in ' + r.daysToEnd + ' days — time to pitch the next program.</div>' : '') +
+        '<div class="row" style="margin:12px 0 0"><button class="btn" onclick="go(\'attendance\',\'' + esc(r.round.id) + '\')">Attendance</button>' +
+        '<button class="btn" onclick="go(\'certificates\',\'' + esc(r.round.id) + '\')">Certificates</button></div></div>';
+    }).join('') + '</div>';
+  });
+}
+function go(page, roundId) {
+  state.roundId = roundId; state.sessionIdx = null;
+  document.querySelector('#nav button[data-page="' + page + '"]').click();
+}
+
+/* ---------------- attendance */
+function renderAttendance() {
+  ensureDash().then(function () {
+    if (!state.roundId) { $('main').innerHTML = '<div class="card empty">No rounds yet.</div>'; return; }
+    return call('api_round', state.roundId).then(function (m) { state.round = m; state.dirty = {}; drawAttendance(); });
+  });
+}
+
+function drawAttendance() {
+  var m = state.round;
+  var head = '<div class="row">' + roundPicker() +
+    '<button class="btn primary" id="saveBtn" disabled>Save</button>' +
+    '<span class="legend">Click a cell: blank → P present → A absent → L late → E excused. Status: On Track ≥ ' + m.rules.onTrackMin +
+    '%, At Risk ≥ ' + m.rules.atRiskMin + '%, flag after ' + m.rules.streak + ' missed in a row.</span></div>';
+  var table = !m.students.length ? '<div class="card empty">No students in this round yet — add them below.</div>' :
+    '<div class="scroll"><table><thead><tr><th>Student</th>' + m.sessions.map(function (s, i) {
+      return '<th title="' + esc(s.date + ' ' + s.topic) + '">S' + esc(s.no) + '<br><span class="muted">' + esc(s.date.slice(5)) + '</span></th>';
+    }).join('') + '<th>%</th><th>Status</th></tr></thead><tbody>' + m.students.map(function (st, r) {
+      return '<tr><td>' + esc(st.name) + (st.streakFlag ? ' <span class="tag bad" title="Missed ' + st.stats.trailingAbsences + ' in a row">⚑ ' + st.stats.trailingAbsences + '</span>' : '') + '</td>' +
+        st.marks.map(function (mk, c) { return '<td class="mark ' + mk + '" data-r="' + r + '" data-c="' + c + '">' + (mk || '·') + '</td>'; }).join('') +
+        '<td>' + pct(st.stats.pct) + '</td><td>' + tag(st.status) + '</td></tr>';
+    }).join('') + '</tbody></table></div>';
+
+  var tools = '<div class="grid" style="margin-top:14px"><div class="card"><h3>Add sessions</h3><div class="muted">One per line: <code>2026-12-20, Topic</code></div>' +
+    '<textarea id="sesText" rows="4" style="width:100%;margin:8px 0"></textarea><button class="btn" id="addSes">Add sessions</button></div>' +
+    '<div class="card"><h3>Add students</h3><div class="muted">One per line, paste from Excel: <code>Name, email, phone, company</code></div>' +
+    '<textarea id="stuText" rows="4" style="width:100%;margin:8px 0"></textarea><button class="btn" id="addStu">Add to this round</button></div></div>';
+
+  $('main').innerHTML = head + table + tools;
+  bindRoundPicker(renderAttendance);
+
+  document.querySelectorAll('td.mark').forEach(function (td) {
+    td.onclick = function () {
+      var r = +td.dataset.r, c = +td.dataset.c, st = m.students[r];
+      var next = CYCLE[(CYCLE.indexOf(st.marks[c]) + 1) % CYCLE.length];
+      st.marks[c] = next; td.className = 'mark ' + next + ' dirty'; td.textContent = next || '·';
+      var sid = m.sessions[c].id;
+      (state.dirty[sid] = state.dirty[sid] || {})[st.studentId] = next;
+      $('saveBtn').disabled = false;
+    };
+  });
+  $('saveBtn').onclick = function () {
+    var b = this; b.disabled = true; b.textContent = 'Saving…';
+    var ids = Object.keys(state.dirty);
+    ids.reduce(function (p, sid) { return p.then(function () { return call('api_saveAttendance', sid, state.dirty[sid]); }); }, Promise.resolve())
+      .then(function () { toast('Saved ' + ids.length + ' session(s)'); state.dash = null; renderAttendance(); })
+      .catch(function () { b.disabled = false; b.textContent = 'Save'; });
+  };
+  $('addSes').onclick = function () {
+    var items = $('sesText').value.split('\n').map(function (l) { var p = l.split(','); return { date: (p[0] || '').trim(), topic: p.slice(1).join(',').trim() }; })
+      .filter(function (i) { return /^\d{4}-\d{2}-\d{2}$/.test(i.date); });
+    if (!items.length) return toast('Use the format 2026-12-20, Topic');
+    call('api_addSessions', state.roundId, items).then(function (r) { toast('Added ' + r.added + ' session(s)'); renderAttendance(); });
+  };
+  $('addStu').onclick = function () {
+    var text = $('stuText').value; if (!text.trim()) return;
+    call('api_addStudents', state.roundId, text).then(function (r) {
+      toast(r.enrolled + ' enrolled (' + r.newStudents + ' new)' + (r.skipped ? ', ' + r.skipped + ' already in round' : ''));
+      state.dash = null; renderAttendance();
+    });
+  };
+}
+
+/* ---------------- follow-ups */
+function renderFollowUps() {
+  call('api_followUps').then(function (list) {
+    if (!list.length) { $('main').innerHTML = '<div class="card empty">Nobody needs a follow-up right now. 🎉</div>'; return; }
+    $('main').innerHTML = '<p class="muted">' + list.length + ' students need a personal touch. Edit the message before sending — the templates live in the Settings tab.</p>' +
+      '<div class="scroll"><table><thead><tr><th>Student</th><th>Round</th><th>%</th><th>Status</th><th>Message</th><th></th></tr></thead><tbody>' +
+      list.map(function (x, i) {
+        return '<tr><td>' + esc(x.name) + (x.streakFlag ? ' <span class="tag bad">⚑ ' + x.trailing + ' in a row</span>' : '') + '</td><td>' + esc(x.round) + '</td><td>' + pct(x.pct) + '</td><td>' + tag(x.status) + '</td>' +
+          '<td style="white-space:normal;min-width:260px"><textarea id="msg' + i + '" rows="3" style="width:100%">' + esc(x.message) + '</textarea></td>' +
+          '<td><button class="btn" onclick="sendWa(' + i + ')"' + (x.whatsapp ? '' : ' disabled title="No phone number"') + '>WhatsApp</button> ' +
+          '<button class="btn" onclick="sendMail(' + i + ')"' + (x.email ? '' : ' disabled') + '>Email</button></td></tr>';
+      }).join('') + '</tbody></table></div>';
+    state.followups = list;
+  });
+}
+function sendWa(i) {
+  var x = state.followups[i], msg = $('msg' + i).value;
+  window.open(x.whatsapp.split('?')[0] + '?text=' + encodeURIComponent(msg), '_blank');
+  call('api_logContact', x.studentId, 'whatsapp');
+}
+function sendMail(i) {
+  var x = state.followups[i], msg = $('msg' + i).value;
+  window.open('mailto:' + x.email + '?subject=' + encodeURIComponent(x.round) + '&body=' + encodeURIComponent(msg), '_blank');
+  call('api_logContact', x.studentId, 'email');
+}
+
+/* ---------------- certificates */
+function renderCertificates() {
+  ensureDash().then(function () {
+    if (!state.roundId) { $('main').innerHTML = '<div class="card empty">No rounds yet.</div>'; return; }
+    return call('api_certificates', state.roundId).then(function (c) {
+      var eligible = c.students.filter(function (s) { return s.eligible && !s.certId; });
+      $('main').innerHTML = '<div class="row">' + roundPicker() +
+        '<button class="btn primary" id="issueBtn"' + (eligible.length ? '' : ' disabled') + '>Issue ' + eligible.length + ' certificate(s)</button>' +
+        '<span class="legend">Eligible: attendance ≥ ' + c.minAttendance + '%. Next ID: <b>' + esc(c.nextId) + '</b>. ' +
+        (c.hasTemplate ? 'PDFs from your Slides template' + (c.sendEmail ? ', emailed to students.' : ' (not emailed).') : 'No template set — IDs only (add CERT_TEMPLATE_SLIDES_ID in Settings for PDFs).') + '</span></div>' +
+        '<div class="scroll"><table><thead><tr><th><input type="checkbox" id="all" checked></th><th>Student</th><th>Attendance</th><th>Certificate</th></tr></thead><tbody>' +
+        c.students.map(function (s) {
+          var can = s.eligible && !s.certId;
+          return '<tr><td>' + (can ? '<input type="checkbox" class="pick" value="' + esc(s.studentId) + '" checked>' : '') + '</td><td>' + esc(s.name) + '</td><td>' + pct(s.pct) + '</td><td>' +
+            (s.certId ? '<span class="tag ok">' + esc(s.certId) + '</span>' : s.eligible ? '<span class="tag warn">eligible</span>' : '<span class="tag gray">not eligible</span>') + '</td></tr>';
+        }).join('') + '</tbody></table></div>';
+      bindRoundPicker(renderCertificates);
+      var all = $('all'); if (all) all.onchange = function () { document.querySelectorAll('.pick').forEach(function (p) { p.checked = all.checked; }); };
+      $('issueBtn').onclick = function () {
+        var ids = Array.prototype.map.call(document.querySelectorAll('.pick:checked'), function (p) { return p.value; });
+        if (!ids.length || !confirm('Issue ' + ids.length + ' certificate(s)? IDs are permanent and never reused.')) return;
+        this.disabled = true; this.textContent = 'Issuing…';
+        call('api_issueCertificates', state.roundId, ids).then(function (r) {
+          toast('Issued ' + r.issued.length + (r.errors.length ? ' · ' + r.errors.length + ' error(s): ' + r.errors[0] : ''));
+          renderCertificates();
+        });
+      };
+    });
+  });
+}
+
+render();
+</script>
+</body>
+</html>
